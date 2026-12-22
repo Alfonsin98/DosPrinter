@@ -1,0 +1,73 @@
+======================================================================
+  DosPrinter para Clipper / Harbour (Windows 11 64-bit)
+======================================================================
+
+Utilidad nativa de Windows en un unico ejecutable (DosPrinter.exe) que
+captura las impresiones enviadas a LPT1 desde sistemas Clipper/Harbour
+y siempre te pregunta a que impresora deseas enviar el trabajo.
+
+
+FUNCIONES PRINCIPALES
+---------------------
+1. Auto-configuracion de LPT1:
+   Al abrir DosPrinter.exe por primera vez en una PC, crea
+   automaticamente la impresora virtual DosPrinterLPT1
+   (C:\DosPrinter\Spool\dos_spool.prn) y mapea LPT1 en la sesion del
+   usuario para evitar el error DOS Error 67.
+
+2. Dos modos de impresion:
+   - RAW directo (Okidata / Matricial / Termica):
+     Envia los bytes crudos sin alterar codigos ESC/P, ESC/POS ni
+     el formato exacto de cheques.
+   - Texto Windows (Red / Laser / PDF):
+     Decodifica texto DOS (CP850 con tildes y eñe), limpia codigos
+     ESC/P, respeta saltos de pagina sin hojas en blanco extra y ajusta
+     el tamano de letra y orientacion (Automatica, Vertical u Horizontal).
+
+3. Deteccion automatica de Class Driver (Windows 11):
+   Si eliges una impresora matricial o termica con Class Driver en
+   modo RAW, ofrece crear automaticamente su cola "(RAW)" con el
+   driver Generic / Text Only en el mismo puerto y oculta el duplicado.
+
+4. Preselección inteligente (Cheque vs. Cartola):
+   Recuerda por separado la ultima impresora RAW usada (cheques) y la
+   ultima impresora Texto Windows usada (cartolas/listados).
+
+5. Comodidad y herramientas extra:
+   - Buscador rapido de impresoras y boton Actualizar (o tecla F5).
+   - Ventana redimensionable desde bordes y esquinas con vista previa.
+   - Selector de Copias (1 a 99).
+   - Botones "Guardar .TXT" y "Guardar .PDF".
+   - Historial reciente en el menu del reloj (hasta 10 trabajos /
+     limite automatico de 10 MB en RAM) para reimprimir con un clic.
+   - Opcion "Iniciar automaticamente con Windows" en Configuracion.
+
+
+COMO INSTALAR EN CUALQUIER PC
+-----------------------------
+1. Copia DosPrinter.exe en la PC y haz doble clic para abrirlo.
+   (Quedara en segundo plano junto al reloj con el icono "DOS").
+2. Si es la primera vez en esa PC, acepta la configuracion inicial de
+   LPT1 cuando te pida permiso de Administrador (solo se hace 1 vez).
+3. En el menu del icono "DOS" > Configuracion, puedes activar
+   "Iniciar automaticamente con Windows".
+4. Imprime desde Clipper hacia LPT1 y elige la impresora de destino.
+
+
+COMO DESINSTALAR
+----------------
+Ejecuta Desinstalar_DosPrinter.bat y confirma los pasos.
+Cerrara DosPrinter.exe, quitara el inicio automatico, desconectara
+LPT1, eliminara DosPrinterLPT1 y la carpeta C:\DosPrinter, ofrecera
+quitar las colas "(RAW)" creadas por DosPrinter (mostrandolas antes)
+y borrara %APPDATA%\DosPrinter.
+
+
+SI ALGO FALLA (SOPORTE)
+-----------------------
+DosPrinter guarda un registro de errores en:
+   %APPDATA%\DosPrinter\dosprinter.log
+(Pega esa ruta en la barra del Explorador de archivos para abrirla.)
+Si LPT1 aparece "Inactivo" en el menu del icono DOS, usa
+Configuracion > Re-verificar LPT1.
+

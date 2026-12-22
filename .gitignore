@@ -1,0 +1,9 @@
+# Configuracion local con nombres de impresoras del equipo
+DosPrinter.ini
+
+# Binarios y archivos temporales
+*.exe
+*.tmp
+*.log
+*.old
+*.prn
