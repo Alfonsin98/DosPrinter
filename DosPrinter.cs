@@ -528,6 +528,22 @@ namespace DosPrinter
         private const string CaptureSharePath = @"\\127.0.0.1\DosPrinterLPT1";
         private const int RESOURCETYPE_PRINT = 2;
         private const int CONNECT_UPDATE_PROFILE = 1;
+        private const uint DDD_RAW_TARGET_PATH = 0x00000001;
+        private const uint DDD_REMOVE_DEFINITION = 0x00000002;
+
+        public static string DirectLpt1FilePath
+        {
+            get
+            {
+                string spool = (AppConfig.SpoolFolder ?? AppConfig.DefaultSpoolFolder).TrimEnd('\\');
+                string parent = Path.GetDirectoryName(spool);
+                if (string.IsNullOrEmpty(parent))
+                {
+                    parent = @"C:\DosPrinter";
+                }
+                return Path.Combine(parent, "lpt1_direct.prn");
+            }
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private class NETRESOURCE
@@ -550,6 +566,82 @@ namespace DosPrinter
 
         [DllImport("mpr.dll", EntryPoint = "WNetGetConnectionW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int WNetGetConnection(string localName, StringBuilder remoteName, ref int length);
+
+        [DllImport("kernel32.dll", EntryPoint = "DefineDosDeviceW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern bool DefineDosDevice(uint dwFlags, string lpDeviceName, string lpTargetPath);
+
+        [DllImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern uint QueryDosDevice(string lpDeviceName, StringBuilder lpTargetPath, uint ucchMax);
+
+        public static void EnsureDirectLpt1FileExists()
+        {
+            string filePath = DirectLpt1FilePath;
+            try
+            {
+                string dir = Path.GetDirectoryName(filePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                if (!File.Exists(filePath))
+                {
+                    using (File.Create(filePath)) { }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("No se pudo crear el archivo directo de LPT1: " + filePath, ex);
+            }
+        }
+
+        public static bool IsLpt1MappedToDirectFile()
+        {
+            try
+            {
+                var target = new StringBuilder(1024);
+                uint len = QueryDosDevice("LPT1", target, (uint)target.Capacity);
+                if (len == 0)
+                {
+                    return false;
+                }
+
+                string expected = @"\??\" + DirectLpt1FilePath;
+                return string.Equals(target.ToString().TrimEnd('\0'), expected, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("No se pudo consultar el destino de LPT1.", ex);
+                return false;
+            }
+        }
+
+        private static bool MapLpt1ToDirectFile()
+        {
+            try
+            {
+                EnsureDirectLpt1FileExists();
+
+                // Desconectar cualquier mapeo "net use" previo en LPT1
+                WNetCancelConnection2("LPT1", CONNECT_UPDATE_PROFILE, true);
+                WNetCancelConnection2("LPT1", 0, true);
+
+                // Quitar definiciones previas de DefineDosDevice en LPT1 (si existen)
+                while (DefineDosDevice(DDD_REMOVE_DEFINITION, "LPT1", null)) { }
+
+                string target = @"\??\" + DirectLpt1FilePath;
+                bool ok = DefineDosDevice(DDD_RAW_TARGET_PATH, "LPT1", target);
+                if (!ok)
+                {
+                    AppLog.Warn("DefineDosDevice falló para LPT1 -> " + target + " (código " + Marshal.GetLastWin32Error() + ")");
+                }
+                return ok && IsLpt1MappedToDirectFile();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Error al redirigir LPT1 al archivo directo.", ex);
+                return false;
+            }
+        }
 
         public static bool PrinterExists(string printerName)
         {
@@ -660,6 +752,23 @@ namespace DosPrinter
         {
             string spoolFolder = AppConfig.SpoolFolder;
             EnsureFolderExists(spoolFolder);
+            EnsureDirectLpt1FileExists();
+
+            // Modo compatible Clipper/Harbour: mapear LPT1 a un archivo real persistente.
+            // Esto evita que ISPRINTER() en Harbour devuelva "Impresora debe estar [ON LINE]"
+            // por ERROR_FILE_NOT_FOUND cuando Windows consulta LPT1 con OPEN_EXISTING.
+            if (IsLpt1MappedToDirectFile() || MapLpt1ToDirectFile())
+            {
+                if (showResultIfOk)
+                {
+                    MessageBox.Show(
+                        "LPT1 conectado correctamente en modo directo compatible Clipper/Harbour:\n" + DirectLpt1FilePath,
+                        "DosPrinter",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return true;
+            }
 
             if (!PrinterExists(CapturePrinterName))
             {
@@ -2196,10 +2305,12 @@ namespace DosPrinter
         private readonly ToolStripMenuItem _historyMenuItem;
         private readonly ToolStripMenuItem _startupItem;
         private FileSystemWatcher _watcher;
+        private FileSystemWatcher _directWatcher;
         private readonly object _queueLock = new object();
         private readonly HashSet<string> _queuedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Queue<string> _fileQueue = new Queue<string>();
         private bool _isProcessingQueue;
+        private int _isProcessingDirectFile;
         private readonly HashSet<string> _warnedLockedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly System.Windows.Forms.Timer _sweepTimer;
         private readonly Control _uiInvoker;
@@ -2365,6 +2476,185 @@ namespace DosPrinter
             {
                 ScheduleFileProcessing(existing);
             }
+
+            StartDirectLpt1Watcher();
+        }
+
+        private void StartDirectLpt1Watcher()
+        {
+            try
+            {
+                WindowsPrinterAutomation.EnsureDirectLpt1FileExists();
+                string directFile = WindowsPrinterAutomation.DirectLpt1FilePath;
+                string directDir = Path.GetDirectoryName(directFile);
+                string directName = Path.GetFileName(directFile);
+
+                if (_directWatcher != null)
+                {
+                    _directWatcher.EnableRaisingEvents = false;
+                    _directWatcher.Dispose();
+                    _directWatcher = null;
+                }
+
+                if (string.IsNullOrEmpty(directDir) || !Directory.Exists(directDir))
+                {
+                    return;
+                }
+
+                _directWatcher = new FileSystemWatcher(directDir, directName)
+                {
+                    IncludeSubdirectories = false,
+                    InternalBufferSize = 16 * 1024,
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
+                };
+                _directWatcher.Changed += OnDirectLpt1FileEvent;
+                _directWatcher.Created += OnDirectLpt1FileEvent;
+                _directWatcher.EnableRaisingEvents = true;
+
+                // Procesar inmediatamente si ya hay un trabajo pendiente en lpt1_direct.prn
+                ScheduleDirectLpt1Processing();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("No se pudo iniciar la vigilancia del archivo directo de LPT1.", ex);
+            }
+        }
+
+        private void OnDirectLpt1FileEvent(object sender, FileSystemEventArgs e)
+        {
+            ScheduleDirectLpt1Processing();
+        }
+
+        private void ScheduleDirectLpt1Processing()
+        {
+            string directFile = WindowsPrinterAutomation.DirectLpt1FilePath;
+            try
+            {
+                if (!File.Exists(directFile))
+                {
+                    return;
+                }
+                if (new FileInfo(directFile).Length == 0)
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _isProcessingDirectFile, 1, 0) != 0)
+            {
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ProcessDirectLpt1File(directFile);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isProcessingDirectFile, 0);
+                }
+            });
+        }
+
+        private void ProcessDirectLpt1File(string filePath)
+        {
+            try
+            {
+                bool timedOut;
+                byte[] data = WaitReadAndTruncateFile(filePath, out timedOut);
+                if (timedOut || data == null || data.Length == 0)
+                {
+                    return;
+                }
+
+                _uiInvoker.Invoke((MethodInvoker)delegate
+                {
+                    AddToHistory("LPT1", data);
+                    PromptAndPrint("LPT1", data, true);
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Error al procesar el archivo directo de LPT1: " + filePath, ex);
+                _uiInvoker.BeginInvoke((MethodInvoker)delegate
+                {
+                    MessageBox.Show(
+                        "Error al procesar el trabajo de impresión de LPT1:\n" + ex.Message,
+                        "DosPrinter",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                });
+            }
+        }
+
+        private static byte[] WaitReadAndTruncateFile(string filePath, out bool timedOut)
+        {
+            timedOut = false;
+            long lastSize = -1;
+            int stableChecks = 0;
+
+            for (int attempt = 0; attempt < 750; attempt++)
+            {
+                if (!File.Exists(filePath))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    var fi = new FileInfo(filePath);
+                    long currentSize = fi.Length;
+                    if (currentSize == 0)
+                    {
+                        return null;
+                    }
+
+                    using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        if (currentSize > 0 && currentSize == lastSize)
+                        {
+                            stableChecks++;
+                            if (stableChecks >= 2)
+                            {
+                                byte[] buffer = new byte[fs.Length];
+                                int offset = 0;
+                                while (offset < buffer.Length)
+                                {
+                                    int read = fs.Read(buffer, offset, buffer.Length - offset);
+                                    if (read <= 0) break;
+                                    offset += read;
+                                }
+                                // Dejar el archivo en 0 bytes en lugar de borrarlo para que LPT1
+                                // siga respondiendo "OK" a OPEN_EXISTING (ISPRINTER() en Harbour).
+                                fs.SetLength(0);
+                                fs.Flush();
+                                return buffer;
+                            }
+                        }
+                        else
+                        {
+                            stableChecks = 0;
+                        }
+                    }
+
+                    lastSize = currentSize;
+                }
+                catch (IOException)
+                {
+                    stableChecks = 0;
+                }
+
+                Thread.Sleep(20);
+            }
+
+            timedOut = File.Exists(filePath);
+            return null;
         }
 
         private void OnWatcherError(object sender, ErrorEventArgs e)
@@ -2408,6 +2698,8 @@ namespace DosPrinter
                 {
                     ScheduleFileProcessing(file);
                 }
+
+                ScheduleDirectLpt1Processing();
             }
             catch (Exception ex)
             {
@@ -3060,6 +3352,11 @@ namespace DosPrinter
             {
                 _watcher.EnableRaisingEvents = false;
                 _watcher.Dispose();
+            }
+            if (_directWatcher != null)
+            {
+                _directWatcher.EnableRaisingEvents = false;
+                _directWatcher.Dispose();
             }
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
